@@ -179,8 +179,11 @@ func RecordsExactLimit(ra io.ReaderAt, size int64, maxRecords int) ([]Record, er
 	if err := allZero(ra, end.at, size); err != nil {
 		return nil, err
 	}
+	// One buffer for the whole walk, made on the first record that has data: a
+	// buffer per record cost 32 KiB each, 313 MB for 9363 empty records.
+	var buf []byte
 	for i := range recs {
-		if err := verifyChecksum(ra, &recs[i]); err != nil {
+		if err := verifyChecksum(ra, &recs[i], &buf); err != nil {
 			return nil, err
 		}
 	}
@@ -190,7 +193,7 @@ func RecordsExactLimit(ra io.ReaderAt, size int64, maxRecords int) ([]Record, er
 // verifyChecksum checks a 070702 record's data against its header. The data read is
 // the record's own span, already checked to lie inside the archive, in 32 KiB steps,
 // so the cost in memory is constant and the cost in time is the archive's length.
-func verifyChecksum(ra io.ReaderAt, r *Record) error {
+func verifyChecksum(ra io.ReaderAt, r *Record, scratch *[]byte) error {
 	if !r.Checksummed {
 		return nil
 	}
@@ -200,8 +203,11 @@ func verifyChecksum(ra io.ReaderAt, r *Record) error {
 		for i := 0; i < len(r.Link); i++ {
 			sum += uint32(r.Link[i])
 		}
-	} else {
-		buf := make([]byte, 32<<10)
+	} else if r.Size > 0 {
+		if *scratch == nil {
+			*scratch = make([]byte, 32<<10)
+		}
+		buf := *scratch
 		for off, end := r.Offset, r.Offset+r.Size; off < end; {
 			n := min(int64(len(buf)), end-off)
 			if _, err := ra.ReadAt(buf[:n], off); err != nil {

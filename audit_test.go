@@ -158,11 +158,12 @@ func TestAReadFailureWhileVerifyingIsReportedAsItself(t *testing.T) {
 	// 112 header+name, data at 112; the trailer header is read first, so fail only
 	// the data span.
 	r := &Record{Name: "a", Offset: 112, Size: 3, Checksummed: true, Check: 0x126}
-	err := verifyChecksum(failAfter{bytes.NewReader(b), 112}, r)
+	var scratch []byte
+	err := verifyChecksum(failAfter{bytes.NewReader(b), 112}, r, &scratch)
 	if !errors.Is(err, io.ErrNoProgress) || errors.Is(err, ErrChecksum) {
 		t.Fatalf("err = %v", err)
 	}
-	if err := verifyChecksum(nil, &Record{}); err != nil {
+	if err := verifyChecksum(nil, &Record{}, &scratch); err != nil {
 		t.Fatalf("a record without a checksum must not be read: %v", err)
 	}
 }
@@ -203,10 +204,31 @@ func (j joined) ReadAt(p []byte, off int64) (int, error) {
 	return int(n), nil
 }
 
+// TestManyEmptyChecksummedRecordsShareOneBuffer: a buffer per record cost 32 KiB
+// each, 313 MB for 9363 empty records. Empty records need no buffer at all.
+func TestManyEmptyChecksummedRecordsShareOneBuffer(t *testing.T) {
+	const n = 9363
+	var arch []byte
+	for i := 0; i < n; i++ {
+		arch = append(arch, crcRecord("a", "", "00000000", "000081a4")...)
+	}
+	arch = append(arch, crcRecord("TRAILER!!!", "", "00000000", "00000000")...)
+	var recs []Record
+	var err error
+	got := allocated(func() { recs, err = exact(arch) })
+	if err != nil || len(recs) != n {
+		t.Fatalf("got %d records, err %v", len(recs), err)
+	}
+	if got > 8<<20 {
+		t.Fatalf("%d empty records allocated %d bytes", n, got)
+	}
+}
+
 // TestVerifyingAHugeRecordIsRefusedInConstantMemory is the bomb: a record declaring
 // 256 MiB of data with a wrong checksum is refused, and verifying it allocates a
-// buffer, not the data. It runs under a hard memory limit, so a regression that
-// slurped the span would be collected into a failure instead of the host's swap.
+// buffer, not the data. It runs under a SOFT runtime memory limit (the GC works
+// harder near it but nothing is killed), so the allocation assertion below is what
+// fails on a regression, not the limit.
 func TestVerifyingAHugeRecordIsRefusedInConstantMemory(t *testing.T) {
 	const dataLen = 256 << 20
 	defer debug.SetMemoryLimit(debug.SetMemoryLimit(64 << 20))
