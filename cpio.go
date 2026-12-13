@@ -110,7 +110,16 @@ type Record struct {
 	// came out as 257757054 in newc and as 1 in both of the others. A caller using
 	// it as an identity across two archives of the same files will be wrong.
 	Inode uint64
+	// Checksummed reports that the record came from a 070702 ("crc") header, whose
+	// checksum field is meaningful, and Check is that field: the sum of the data's
+	// bytes modulo 2^32 (cpio(5)). RecordsExact verifies it; Records does not.
+	Checksummed bool
+	Check       uint32
 }
+
+// ErrChecksum is returned by RecordsExact when a 070702 record's data does not add
+// up to the checksum its header declares.
+var ErrChecksum = errors.New("cpio: the data does not match the header checksum")
 
 // Records reads every record in the archive.
 //
@@ -170,7 +179,45 @@ func RecordsExactLimit(ra io.ReaderAt, size int64, maxRecords int) ([]Record, er
 	if err := allZero(ra, end.at, size); err != nil {
 		return nil, err
 	}
+	for i := range recs {
+		if err := verifyChecksum(ra, &recs[i]); err != nil {
+			return nil, err
+		}
+	}
 	return recs, nil
+}
+
+// verifyChecksum checks a 070702 record's data against its header. The data read is
+// the record's own span, already checked to lie inside the archive, in 32 KiB steps,
+// so the cost in memory is constant and the cost in time is the archive's length.
+func verifyChecksum(ra io.ReaderAt, r *Record) error {
+	if !r.Checksummed {
+		return nil
+	}
+	var sum uint32
+	if r.Link != "" {
+		// A symlink's data was read into Link and its Size zeroed; NULs add nothing.
+		for i := 0; i < len(r.Link); i++ {
+			sum += uint32(r.Link[i])
+		}
+	} else {
+		buf := make([]byte, 32<<10)
+		for off, end := r.Offset, r.Offset+r.Size; off < end; {
+			n := min(int64(len(buf)), end-off)
+			if _, err := ra.ReadAt(buf[:n], off); err != nil {
+				return err
+			}
+			for _, b := range buf[:n] {
+				sum += uint32(b)
+			}
+			off += n
+		}
+	}
+	if sum != r.Check {
+		return fmt.Errorf("cpio: %s: header says %08x, data sums to %08x: %w",
+			shown(r.Name), r.Check, sum, ErrChecksum)
+	}
+	return nil
 }
 
 // allZero reports whether everything from off to size is zero, which is what block
@@ -374,6 +421,13 @@ func readNewc(ra io.ReaderAt, size, off int64) (*Record, int64, error) {
 	if err != nil {
 		return nil, 0, fmt.Errorf("cpio: name size at %d: %w", off, err)
 	}
+	crc := string(h[:6]) == magicCRC
+	var check int64
+	if crc {
+		if check, err = field(12); err != nil {
+			return nil, 0, fmt.Errorf("cpio: checksum at %d: %w", off, err)
+		}
+	}
 	name, err := readName(ra, size, off, headerLen, nameSize, "name")
 	if err != nil {
 		return nil, 0, err
@@ -393,7 +447,7 @@ func readNewc(ra io.ReaderAt, size, off int64) (*Record, int64, error) {
 	}
 	return newRecord(ra, header{
 		name: name, mode: mode, size: fileSize, dataOff: dataOff,
-		mtime: mtime, ino: ino, next: next,
+		mtime: mtime, ino: ino, next: next, crc: crc, check: check,
 	})
 }
 
@@ -471,6 +525,8 @@ type header struct {
 	mtime   int64
 	ino     int64
 	next    int64
+	crc     bool  // a 070702 header
+	check   int64 // its checksum field, at most 2^32-1 (8 hex digits)
 }
 
 func newRecord(ra io.ReaderAt, h header) (*Record, int64, error) {
@@ -481,6 +537,9 @@ func newRecord(ra io.ReaderAt, h header) (*Record, int64, error) {
 		Offset: h.dataOff,
 		MTime:  time.Unix(h.mtime, 0),
 		Inode:  uint64(h.ino),
+
+		Checksummed: h.crc,
+		Check:       uint32(h.check),
 	}
 	// A symlink's target IS its data, and the size is the target's length. It has
 	// to be read now, because a record carries the target and not an offset.

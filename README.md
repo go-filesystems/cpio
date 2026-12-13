@@ -12,7 +12,7 @@ recs, err := cpio.Records(ra, size)
 | variant | magic | fields | padding |
 |---|---|---|---|
 | newc (SVR4, the initramfs one) | `070701` | 8 hex digits | name **and** data to four |
-| crc | `070702` | 8 hex digits | as newc; the checksum is not verified |
+| crc | `070702` | 8 hex digits | as newc; `RecordsExact` verifies the checksum (sum of the data bytes mod 2^32, `ErrChecksum`), `Records` does not; see `Record.Checksummed` / `Record.Check` |
 | odc (POSIX.1) | `070707` | 6 octal digits | **none** |
 | old binary | `0o070707` as a 16-bit **word** | 16-bit words | name and data to an **even** length |
 
