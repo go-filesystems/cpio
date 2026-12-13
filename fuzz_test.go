@@ -14,7 +14,8 @@ import (
 // the input (the walk always moves forward), and every Record lies inside the
 // archive.
 //
-// The corpus is the four real fixtures; crashers found go to testdata/fuzz AND get
+// The seeds are the four real fixtures plus the files committed under
+// testdata/fuzz/FuzzRecords (crc variants, negative size, huge name); crashers found go to testdata/fuzz AND get
 // a named unit test, because the emulated CI lanes run a compiled test binary away
 // from testdata/.
 func FuzzRecords(f *testing.F) {

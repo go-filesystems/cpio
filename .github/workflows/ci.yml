@@ -91,6 +91,14 @@ jobs:
           awk -v c="$total" -v m="$COVERAGE_MIN" 'BEGIN { exit (c+0 >= m+0) ? 0 : 1 }' \
             || { echo "coverage ${total}% below floor ${COVERAGE_MIN}%"; exit 1; }
 
+  govulncheck:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with: { go-version: '1.27.5' }
+      - run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
+
   # Every 64-bit target the fleet ships for, CGO-free. A driver that reads a
   # byte order wrong shows up here and nowhere else: s390x is big-endian.
   cross:
