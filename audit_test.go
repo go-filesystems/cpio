@@ -224,11 +224,40 @@ func TestManyEmptyChecksummedRecordsShareOneBuffer(t *testing.T) {
 	}
 }
 
+// TestManyOneByteChecksummedRecordsCostWhatRecordsCosts: the empty-record test
+// above is satisfied by skipping empty records alone, so this one gives every
+// record a data byte and makes the shared buffer itself the property: verifying
+// must cost about what Records costs, not 32 KiB more per record.
+func TestManyOneByteChecksummedRecordsCostWhatRecordsCosts(t *testing.T) {
+	const n = 9000
+	var arch []byte
+	for i := 0; i < n; i++ {
+		arch = append(arch, crcRecord("a", "x", "00000078", "000081a4")...)
+	}
+	arch = append(arch, crcRecord("TRAILER!!!", "", "00000000", "00000000")...)
+	var recs []Record
+	var err error
+	plain := allocated(func() { recs, err = Records(bytes.NewReader(arch), int64(len(arch))) })
+	if err != nil || len(recs) != n {
+		t.Fatalf("Records: %d records, err %v", len(recs), err)
+	}
+	got := allocated(func() { recs, err = exact(arch) })
+	if err != nil || len(recs) != n {
+		t.Fatalf("RecordsExact: %d records, err %v", len(recs), err)
+	}
+	if got > plain+plain/10+64<<10 {
+		t.Fatalf("RecordsExact allocated %d bytes, Records %d", got, plain)
+	}
+}
+
 // TestVerifyingAHugeRecordIsRefusedInConstantMemory is the bomb: a record declaring
 // 256 MiB of data with a wrong checksum is refused, and verifying it allocates a
 // buffer, not the data. It runs under a SOFT runtime memory limit (the GC works
 // harder near it but nothing is killed), so the allocation assertion below is what
-// fails on a regression, not the limit.
+// fails on a regression, not the limit. It is not run under `ulimit -v`: Go
+// reserves a large virtual address space at start, so RLIMIT_AS makes the test
+// binary fail to start on some platforms of the CI matrix (and macOS ignores it);
+// the byte count measured by allocated() is the portable assertion.
 func TestVerifyingAHugeRecordIsRefusedInConstantMemory(t *testing.T) {
 	const dataLen = 256 << 20
 	defer debug.SetMemoryLimit(debug.SetMemoryLimit(64 << 20))
